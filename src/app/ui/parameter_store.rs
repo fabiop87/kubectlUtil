@@ -145,7 +145,7 @@ impl AppView {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         this.model.params.revealed.clone(),
                                     ));
-                                    this.model.status = "Valor copiado para a área de transferência; limpe-a se necessário.".into();
+                                    this.model.status = Status::warning("Valor copiado para a área de transferência; limpe-a se necessário.");
                                     cx.notify();
                                 })),
                         ),

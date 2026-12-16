@@ -66,6 +66,27 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let state = self.input_state(id, label, get, set, window, cx);
+        div()
+            .w(px(FIELD_W))
+            .max_w_full()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(note(label))
+            .child(Input::new(&state).aria_label(label))
+    }
+
+    /// Estado persistente de um campo, sincronizado com o modelo.
+    pub(super) fn input_state(
+        &mut self,
+        id: &'static str,
+        placeholder: &'static str,
+        get: fn(&KubectlUtilApp) -> &String,
+        set: fn(&mut KubectlUtilApp, String),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
         let value = get(&self.model).clone();
         let state = if let Some(state) = self.inputs.get(id) {
             state.clone()
@@ -73,7 +94,7 @@ impl AppView {
             let state = cx.new(|cx| {
                 InputState::new(window, cx)
                     .default_value(value.clone())
-                    .placeholder(label)
+                    .placeholder(placeholder)
             });
             self.subscriptions.push(cx.subscribe_in(
                 &state,
@@ -81,6 +102,10 @@ impl AppView {
                 move |this, state, event, _, cx| {
                     if matches!(event, InputEvent::Change) {
                         set(&mut this.model, state.read(cx).value().to_string());
+                        cx.notify();
+                    }
+                    if id == "namespace-manual" && matches!(event, InputEvent::PressEnter { .. }) {
+                        this.model.reload_namespace_lists();
                         cx.notify();
                     }
                 },
@@ -91,14 +116,7 @@ impl AppView {
         if state.read(cx).value().as_ref() != value {
             state.update(cx, |state, cx| state.set_value(value, window, cx));
         }
-        div()
-            .w(px(FIELD_W))
-            .max_w_full()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(note(label))
-            .child(Input::new(&state).aria_label(label))
+        state
     }
 
     pub(super) fn choice(

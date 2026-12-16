@@ -5,7 +5,7 @@ impl AppView {
     pub(super) fn connection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let selectors = card(
             "Conexão Kubernetes",
-            "Cada consulta usa o contexto e o namespace selecionados. Carregue as listas sob demanda.",
+            "Cada consulta usa o contexto e o namespace selecionados. As listas seguintes são carregadas a cada escolha.",
         )
         .child(
             form_row()
@@ -13,12 +13,7 @@ impl AppView {
                     "context",
                     "Contexto",
                     |m| &m.context,
-                    |m, value| {
-                        if m.context.value != value {
-                            m.context.value = value;
-                            m.on_context_changed();
-                        }
-                    },
+                    KubectlUtilApp::select_context,
                     window,
                     cx,
                 ))
@@ -43,13 +38,13 @@ impl AppView {
                     "namespace",
                     "Namespace",
                     |m| &m.namespace,
-                    KubectlUtilApp::set_namespace,
+                    KubectlUtilApp::select_namespace,
                     window,
                     cx,
                 ))
                 .child(self.field(
                     "namespace-manual",
-                    "Ou digite o namespace",
+                    "Ou digite o namespace (Enter)",
                     |m| &m.namespace.value,
                     KubectlUtilApp::set_namespace,
                     window,
@@ -87,7 +82,7 @@ impl AppView {
                     "favorite",
                     "Favorito",
                     |m| &m.favorites.selected,
-                    KubectlUtilApp::apply_favorite,
+                    KubectlUtilApp::choose_favorite,
                     window,
                     cx,
                 ))
@@ -138,7 +133,7 @@ impl AppView {
                     self.button("forward-pod", "Encaminhar Pod", cx, |m| {
                         let pod = m.pod.trimmed().to_string();
                         if pod.is_empty() {
-                            m.status = "Selecione um Pod.".into();
+                            m.status = Status::warning("Selecione um Pod.");
                         } else {
                             m.start_port_forward(pod);
                         }
@@ -149,7 +144,7 @@ impl AppView {
                     self.button("forward-service", "Encaminhar Service", cx, |m| {
                         let service = m.service.trimmed().to_string();
                         if service.is_empty() {
-                            m.status = "Selecione um Service.".into();
+                            m.status = Status::warning("Selecione um Service.");
                         } else {
                             m.start_port_forward(format!("svc/{service}"));
                         }
@@ -157,41 +152,41 @@ impl AppView {
                 ),
         );
         for (index, pf) in self.model.port_forwards.iter().enumerate() {
-            forward = forward.child(
-                row()
-                    .justify_between()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .bg(rgb(WELL))
-                    .child(
-                        row()
-                            .gap_3()
-                            .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(rgb(ACCENT)))
-                            .child(
-                                div()
-                                    .font_family(MONO)
-                                    .child(format!("localhost:{} → {}", pf.local_port, pf.remote_port)),
-                            )
-                            .child(note(pf.target.to_string()))
-                            .child(note(pf.namespace.to_string()))
-                            .children(pf.backend.is_simulated().then(|| {
-                                div().text_xs().text_color(rgb(WARN)).child("simulado")
-                            })),
-                    )
-                    .child(
-                        Button::new(("stop-forward", index))
-                            .label("Parar")
-                            .small()
-                            .danger()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.model.stop_port_forward(index);
-                                cx.notify();
-                            })),
-                    ),
-            );
+            forward =
+                forward.child(
+                    row()
+                        .justify_between()
+                        .px_3()
+                        .py_2()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .bg(rgb(WELL))
+                        .child(
+                            row()
+                                .gap_3()
+                                .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(rgb(ACCENT)))
+                                .child(div().font_family(MONO).child(format!(
+                                    "localhost:{} → {}",
+                                    pf.local_port, pf.remote_port
+                                )))
+                                .child(note(pf.target.to_string()))
+                                .child(note(pf.namespace.to_string()))
+                                .children(pf.backend.is_simulated().then(|| {
+                                    div().text_xs().text_color(rgb(WARN)).child("simulado")
+                                })),
+                        )
+                        .child(
+                            Button::new(("stop-forward", index))
+                                .label("Parar")
+                                .small()
+                                .danger()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.model.stop_port_forward(index);
+                                    cx.notify();
+                                })),
+                        ),
+                );
         }
         if !self.model.port_forwards.is_empty() {
             forward = forward.child(
@@ -261,8 +256,15 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_4()
-            .child(blocks([selectors, forward]))
-            .child(favorites)
+            .child(blocks([
+                selectors,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(forward)
+                    .child(favorites),
+            ]))
             .child(service_view)
             .child(blocks([
                 explorer,
@@ -278,7 +280,7 @@ impl KubectlUtilApp {
         let namespace = self.namespace.trimmed();
         let pod = self.pod.trimmed();
         if namespace.is_empty() || pod.is_empty() {
-            self.status = "Selecione namespace e Pod.".into();
+            self.status = Status::warning("Selecione namespace e Pod.");
             return;
         }
         let context = self.context.trimmed();

@@ -3,6 +3,7 @@
 
 use crate::action::Action;
 use crate::command::{self, CommandResult};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -10,6 +11,7 @@ use std::thread;
 
 mod diagnostics;
 mod favorites;
+mod loads;
 mod mock;
 mod parameters;
 mod port_forward;
@@ -17,6 +19,7 @@ mod presets;
 mod results;
 mod runner;
 mod service;
+mod status;
 mod ui;
 mod util;
 pub use ui::AppView;
@@ -27,6 +30,7 @@ use self::parameters::ParameterStore;
 use self::port_forward::{ActivePortForward, PortForwardManager, StopOutcome};
 use self::presets::Preset;
 use self::runner::{MockRunner, RealRunner, Runner};
+use self::status::Status;
 use self::util::{timestamp, valid_port};
 
 const HISTORY_LIMIT: usize = 200;
@@ -57,7 +61,7 @@ impl Section {
 }
 
 /// Valor escolhido e opções disponíveis; o filtro pertence ao Select do Kit.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Selectable {
     value: String,
     items: Vec<String>,
@@ -93,7 +97,13 @@ pub struct KubectlUtilApp {
     filter: String,
     output_title: String,
     output: String,
-    status: String,
+    output_filter: String,
+    status: Status,
+    /// Listas aguardando carregamento automático e a seleção da que está rodando.
+    pending_loads: VecDeque<loads::Load>,
+    auto_load: Option<loads::Scope>,
+    /// Seleção do modo real, guardada enquanto o Mock está ativo.
+    real_selection: Option<[Selectable; 5]>,
     busy: bool,
     /// Sinal de cancelamento da operação em andamento.
     cancel: Arc<AtomicBool>,
@@ -118,8 +128,8 @@ impl KubectlUtilApp {
     fn save_output_log(&mut self) {
         let file_name = format!("kubectlUtil-output-{}.log", util::file_stamp());
         self.status = match std::fs::write(&file_name, &self.output) {
-            Ok(()) => format!("Saída salva em {file_name}"),
-            Err(e) => format!("Não foi possível salvar o log: {e}"),
+            Ok(()) => Status::success(format!("Saída salva em {file_name}")),
+            Err(e) => Status::error(format!("Não foi possível salvar o log: {e}")),
         };
     }
 
@@ -142,7 +152,11 @@ impl KubectlUtilApp {
             filter: String::new(),
             output_title: "Saída dos comandos".into(),
             output: "Bem-vindo ao kubectlUtil.\n\nSelecione uma seção e execute uma ação para consultar a AWS CLI ou o kubectl.".into(),
+            output_filter: String::new(),
             status: "Pronto".into(),
+            pending_loads: VecDeque::new(),
+            auto_load: None,
+            real_selection: None,
             busy: false,
             cancel: Arc::new(AtomicBool::new(false)),
             mock_mode: false,
@@ -176,12 +190,13 @@ impl KubectlUtilApp {
     /// Executa um comando em segundo plano; o resultado volta pelo canal `rx`.
     fn launch(&mut self, action: Action, program: &str, args: Vec<String>) {
         if self.busy {
-            self.status = "Aguarde a operação atual terminar.".into();
+            self.status = Status::warning("Aguarde a operação atual terminar.");
             return;
         }
         self.busy = true;
-        self.status = format!("Executando: {}…", action.title());
-        if !action.is_silent() {
+        self.status = format!("Executando: {}…", action.title()).into();
+        if !action.is_silent() && self.auto_load.is_none() {
+            self.output_filter.clear();
             self.output_title = action.title().into();
             self.output = "Consultando…".into();
         }
@@ -238,7 +253,7 @@ impl KubectlUtilApp {
     fn require_namespace(&mut self) -> Option<String> {
         let namespace = self.namespace.trimmed().to_string();
         if namespace.is_empty() {
-            self.status = "Selecione um namespace.".into();
+            self.status = Status::warning("Selecione um namespace.");
             None
         } else {
             Some(namespace)
@@ -249,7 +264,7 @@ impl KubectlUtilApp {
         let namespace = self.namespace.trimmed().to_string();
         let pod = self.pod.trimmed().to_string();
         if !preset.needs.is_satisfied(&namespace, &pod) {
-            self.status = preset.needs.missing_message().into();
+            self.status = Status::warning(preset.needs.missing_message());
             return;
         }
         self.kubectl(preset.action, preset.build_args(&namespace, &pod));
@@ -289,7 +304,7 @@ impl KubectlUtilApp {
     fn use_selected_context(&mut self) {
         let context = self.context.trimmed().to_string();
         if context.is_empty() {
-            self.status = "Selecione um contexto.".into();
+            self.status = Status::warning("Selecione um contexto.");
             return;
         }
         self.launch(
@@ -316,24 +331,42 @@ impl KubectlUtilApp {
         self.service = Selectable::default();
         self.explorer_output.clear();
         self.explorer_namespace.clear();
-        self.status = "Contexto alterado: carregue os namespaces deste contexto.".into();
+        self.status = "Contexto alterado.".into();
     }
 
-    /// Dados do modo anterior (real ou simulado) não valem no novo modo.
+    /// Dados do modo anterior (real ou simulado) não valem no novo modo. Ao
+    /// voltar ao modo real, a seleção anterior é restaurada sem rodar comandos.
     fn on_mock_toggled(&mut self) {
+        self.pending_loads.clear();
+        self.auto_load = None;
         if self.mock_mode {
             self.port_forwards.stop_all();
+            self.real_selection = Some([
+                self.context.clone(),
+                self.namespace.clone(),
+                self.pod.clone(),
+                self.service.clone(),
+                self.profile.clone(),
+            ]);
+            self.reset_connection_state();
+            self.refresh_contexts();
+            self.status = Status::warning("Modo Mock ativado: operações externas bloqueadas.");
         } else {
             self.port_forwards.drop_simulated();
+            self.reset_connection_state();
+            if let Some([context, namespace, pod, service, profile]) = self.real_selection.take() {
+                self.context = context;
+                self.namespace = namespace;
+                self.pod = pod;
+                self.service = service;
+                self.profile = profile;
+            }
+            self.output_title = "Saída dos comandos".into();
+            self.output = "Modo real ativado.".into();
+            self.status = Status::warning(
+                "Modo real ativado: ações podem executar comandos AWS CLI/kubectl.",
+            );
         }
-        self.reset_connection_state();
-        self.refresh_contexts();
-        self.status = if self.mock_mode {
-            "Modo Mock ativado: operações externas bloqueadas."
-        } else {
-            "Modo real ativado: ações podem executar comandos AWS CLI/kubectl."
-        }
-        .into();
     }
 
     fn reset_connection_state(&mut self) {
@@ -426,13 +459,14 @@ impl KubectlUtilApp {
         let local_port = self.local_port.trim().to_string();
         let remote_port = self.remote_port.trim().to_string();
         if namespace.is_empty() || !valid_port(&local_port) || !valid_port(&remote_port) {
-            self.status = "Selecione namespace e informe portas válidas (1–65535).".into();
+            self.status =
+                Status::warning("Selecione namespace e informe portas válidas (1–65535).");
             return;
         }
         if self.port_forwards.local_port_in_use(&local_port) {
-            self.status = format!(
+            self.status = Status::warning(format!(
                 "A porta local {local_port} já está sendo usada por outro Port Forward. Escolha outra porta local."
-            );
+            ));
             return;
         }
 
@@ -459,37 +493,39 @@ impl KubectlUtilApp {
                     backend,
                 });
                 if simulated {
-                    self.status = format!(
+                    self.status = Status::success(format!(
                         "[MOCK] Port Forward simulado: {target} em {namespace}, localhost:{local_port} → porta remota {remote_port}. Nenhuma conexão foi aberta."
-                    );
+                    ));
                     self.log_history(format!(
                         "{} | [MOCK] iniciar port-forward {target} {namespace} {local_port}:{remote_port}",
                         timestamp()
                     ));
                 } else {
-                    self.status = format!(
+                    self.status = Status::success(format!(
                         "Port Forward ativo: {target} em {namespace}, localhost:{local_port} → porta remota {remote_port}."
-                    );
+                    ));
                     self.log_history(format!(
                         "{} | iniciar port-forward {target} {namespace} {local_port}:{remote_port}",
                         timestamp()
                     ));
                 }
             }
-            Err(message) => self.status = message,
+            Err(message) => self.status = Status::error(message),
         }
     }
 
     fn stop_port_forward(&mut self, index: usize) {
         match self.port_forwards.stop(index) {
             StopOutcome::NotFound => {
-                self.status = "Port Forward não encontrado; atualize a lista.".into();
+                self.status = Status::error("Port Forward não encontrado; atualize a lista.");
             }
             StopOutcome::Failed(target, error) => {
-                self.status = format!("Não foi possível encerrar Port Forward {target}: {error}");
+                self.status = Status::error(format!(
+                    "Não foi possível encerrar Port Forward {target}: {error}"
+                ));
             }
             StopOutcome::Stopped(pf) => {
-                self.status = if pf.backend.is_simulated() {
+                self.status = Status::success(if pf.backend.is_simulated() {
                     format!(
                         "[MOCK] Port Forward simulado encerrado: {} em localhost:{}.",
                         pf.target, pf.local_port
@@ -499,7 +535,7 @@ impl KubectlUtilApp {
                         "Port Forward encerrado: {} em localhost:{}.",
                         pf.target, pf.local_port
                     )
-                };
+                });
                 self.log_history(format!(
                     "{} | parar port-forward {} {}:{}",
                     timestamp(),
@@ -514,7 +550,7 @@ impl KubectlUtilApp {
     fn stop_all_port_forwards(&mut self) {
         let count = self.port_forwards.len();
         self.port_forwards.stop_all();
-        self.status = format!("{count} Port Forward(s) encerrado(s).");
+        self.status = Status::success(format!("{count} Port Forward(s) encerrado(s)."));
         self.log_history(format!(
             "{} | parar todos os port-forwards ({count})",
             timestamp()
@@ -529,10 +565,10 @@ impl KubectlUtilApp {
             } else {
                 format!("\n\n[stderr]\n{}", ended.stderr)
             };
-            self.status = format!(
+            self.status = Status::error(format!(
                 "Port Forward encerrado: {} em localhost:{}.",
                 ended.target, ended.local_port
-            );
+            ));
             self.output_title = "Port Forward encerrado".into();
             self.output = format!(
                 "O kubectl port-forward de {} (namespace {}, localhost:{} → {}) terminou sozinho ({}).{detail}",
@@ -575,16 +611,17 @@ impl KubectlUtilApp {
         let region = self.region.trim().to_string();
         let path = self.params.path.trim().to_string();
         if profile.is_empty() || region.is_empty() || path.is_empty() {
-            self.status = "Informe um perfil, uma região e um nome ou caminho de parâmetro.".into();
+            self.status =
+                Status::warning("Informe um perfil, uma região e um nome ou caminho de parâmetro.");
             return;
         }
         let key = parameters::cache_key(&profile, &region, &path);
         if !force_refresh && let Some(cached) = self.params.cache.get(&key).cloned() {
             self.params.show(key, cached);
-            self.status = format!(
+            self.status = Status::success(format!(
                 "{} parâmetros carregados do cache local; nenhuma chamada à AWS.",
                 self.params.entries.len()
-            );
+            ));
             return;
         }
         // Listagem somente de metadados: `describe-parameters` não retorna valores.
@@ -597,23 +634,26 @@ impl KubectlUtilApp {
 
     fn clear_parameter_cache(&mut self) {
         self.params.clear_all();
-        self.status = "Cache do Parameter Store e dados exibidos em memória foram limpos.".into();
+        self.status =
+            Status::success("Cache do Parameter Store e dados exibidos em memória foram limpos.");
     }
 
     fn reveal_selected_parameter(&mut self) {
         let current_key =
             parameters::cache_key(self.profile.trimmed(), &self.region, &self.params.path);
         if self.params.loaded_key != current_key {
-            self.status = "O perfil, a região ou o caminho mudou. Carregue os parâmetros para atualizar a seleção antes de consultar valores.".into();
+            self.status = Status::warning(
+                "O perfil, a região ou o caminho mudou. Carregue os parâmetros para atualizar a seleção antes de consultar valores.",
+            );
             return;
         }
         if self.params.selected.is_empty() {
-            self.status = "Selecione um parâmetro primeiro.".into();
+            self.status = Status::warning("Selecione um parâmetro primeiro.");
             return;
         }
         let selected = self.params.selected.clone();
         let Some(entry) = self.params.entries.iter().find(|p| p.name == selected) else {
-            self.status = "O parâmetro selecionado não está na lista atual.".into();
+            self.status = Status::warning("O parâmetro selecionado não está na lista atual.");
             return;
         };
         let secure = entry.kind == "SecureString";
@@ -656,6 +696,26 @@ mod ui_state_tests {
         assert!(app.params.revealed.is_empty());
         assert!(!app.output.contains("secret"));
         assert!(!app.history.join("\n").contains("secret"));
+    }
+
+    #[test]
+    fn leaving_mock_restores_real_selection_without_running_commands() {
+        let mut app = KubectlUtilApp::new();
+        app.context.value = "real".into();
+        app.namespace.value = "ns".into();
+        app.mock_mode = true;
+        app.on_mock_toggled();
+        let result = app.rx.recv().unwrap();
+        app.handle_result(result);
+        while app.busy {
+            let result = app.rx.recv().unwrap();
+            app.handle_result(result);
+        }
+        app.mock_mode = false;
+        app.on_mock_toggled();
+        assert!(!app.busy);
+        assert_eq!(app.context.value, "real");
+        assert_eq!(app.namespace.value, "ns");
     }
 
     #[test]

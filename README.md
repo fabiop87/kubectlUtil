@@ -85,6 +85,8 @@ O executável fica em `target\release\kubectlUtil.exe`.
 
 - Aba **Kubernetes** unifica a seleção de contexto, namespace, Pod e Service com o explorador, diagnóstico e troubleshooting de Pods.
 - **Contexto explícito**: toda consulta `kubectl` recebe `--context <contexto selecionado>`, então o que a tela mostra é exatamente o que é consultado, sem depender nem alterar o kubeconfig global. Trocar de contexto limpa namespace, Pod e Service (pertencem ao contexto anterior). O botão **Gravar no kubeconfig** executa `kubectl config use-context` apenas se você quiser mudar o padrão dos seus outros terminais.
+- **Listas em cadeia**: escolher o contexto carrega os namespaces; escolher o namespace (ou pressionar Enter no campo manual) carrega Pods e Services; escolher um favorito carrega as três listas. Nada é consultado ao abrir o app.
+- **Console**: a altura é ajustável arrastando o divisor, e o campo de filtro mostra apenas as linhas que contêm o texto (Copiar e Salvar usam a saída completa).
 - **Timeout e cancelamento**: comandos têm limite de tempo (60 s; 5 min para o login SSO) e as consultas ao cluster usam `--request-timeout=30s`. O botão **Cancelar** no painel de saída interrompe a operação em andamento.
 - **Login AWS SSO** pode ser feito pelo botão na aba AWS & EKS (abre o navegador e aguarda a autorização) ou copiando o comando para um terminal.
 - Consultas de cluster, nodes, eventos, workloads, rede/storage e AWS/EKS sob demanda.

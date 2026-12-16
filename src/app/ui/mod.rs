@@ -1,5 +1,8 @@
 //! Janela GPUI Kit; o modelo mantém a execução e a validação dos comandos.
-use super::{KubectlUtilApp, MockScenario, Section};
+use super::{
+    KubectlUtilApp, MockScenario, Section,
+    status::{Status, Tone},
+};
 use crate::theme::{
     self, ACCENT, BG, DANGER, LINE, MONO, MUTED, RAISED, SURFACE, TEXT, WARN, WELL,
 };
@@ -7,7 +10,8 @@ use gpui_kit::{
     component::{
         Disableable, Sizable,
         button::{Button, ButtonVariants},
-        input::{InputState, TextareaState},
+        input::{Input, InputState, TextareaState},
+        resizable::{resizable_panel, v_resizable},
         select::{SearchableVec, SelectState},
     },
     *,
@@ -154,7 +158,11 @@ impl AppView {
                 .child(
                     div()
                         .text_xs()
-                        .text_color(if self.model.mock_mode { rgb(WARN) } else { rgb(MUTED) })
+                        .text_color(if self.model.mock_mode {
+                            rgb(WARN)
+                        } else {
+                            rgb(MUTED)
+                        })
                         .child(if self.model.mock_mode {
                             "Ambiente simulado"
                         } else {
@@ -240,8 +248,65 @@ impl AppView {
             }))
     }
 
+    /// Rodapé: cor e moldura seguem o tom do aviso.
+    fn status_bar(&self) -> Div {
+        let status = &self.model.status;
+        let (color, text) = match status.tone {
+            Tone::Info => (MUTED, MUTED),
+            Tone::Success => (ACCENT, TEXT),
+            Tone::Warning => (WARN, WARN),
+            Tone::Error => (DANGER, DANGER),
+        };
+        let dot = if self.model.busy { WARN } else { color };
+        row()
+            .flex_shrink_0()
+            .px_3()
+            .py_1()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(rgb(if status.tone == Tone::Info {
+                LINE
+            } else {
+                color
+            }))
+            .bg(rgb(SURFACE))
+            .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(rgb(dot)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(rgb(text))
+                    .child(status.text.clone()),
+            )
+    }
+
     fn output(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let value = self.model.output.clone();
+        let filter = self.input_state(
+            "output-filter",
+            "Filtrar saída…",
+            |m| &m.output_filter,
+            |m, v| m.output_filter = v,
+            window,
+            cx,
+        );
+        let needle = self.model.output_filter.to_lowercase();
+        let mut matches = None;
+        let value = if needle.is_empty() {
+            self.model.output.clone()
+        } else {
+            let lines: Vec<&str> = self
+                .model
+                .output
+                .lines()
+                .filter(|line| line.to_lowercase().contains(&needle))
+                .collect();
+            matches = Some(format!(
+                "{} de {} linhas",
+                lines.len(),
+                self.model.output.lines().count()
+            ));
+            lines.join("\n")
+        };
         if self.console.read(cx).value().as_ref() != value {
             self.console
                 .update(cx, |state, cx| state.set_value(value, window, cx));
@@ -252,17 +317,25 @@ impl AppView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.model.output_title.clone()),
             )
-            .children(self.model.busy.then(|| {
-                div().text_xs().text_color(rgb(WARN)).child("Executando")
-            }))
+            .children(
+                self.model
+                    .busy
+                    .then(|| div().text_xs().text_color(rgb(WARN)).child("Executando")),
+            )
             .child(div().flex_1())
+            .children(matches.map(widgets::note))
+            .child(
+                div()
+                    .w(px(220.))
+                    .child(Input::new(&filter).small().aria_label("Filtrar saída")),
+            )
             .child(
                 Button::new("copy-output")
                     .label("Copiar")
                     .small()
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(this.model.output.clone()));
-                        this.model.status = "Saída copiada.".into();
+                        this.model.status = Status::success("Saída copiada.");
                         cx.notify();
                     })),
             )
@@ -292,17 +365,18 @@ impl AppView {
                     .small()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.model.cancel.store(true, Ordering::Relaxed);
-                        this.model.status = "Cancelando…".into();
+                        this.model.pending_loads.clear();
+                        this.model.status = Status::warning("Cancelando…");
                         cx.notify();
                     })),
             );
         }
-        theme::panel().flex_shrink_0().gap_2().child(actions).child(
-            theme::well().p_2().child(
+        theme::panel().size_full().gap_2().child(actions).child(
+            theme::well().flex_1().min_h_0().p_2().child(
                 gpui_kit::component::input::Textarea::new(&self.console)
                     .readonly(true)
                     .appearance(false)
-                    .h(px(190.))
+                    .h(relative(1.))
                     .aria_label("Saída dos comandos"),
             ),
         )
@@ -398,35 +472,36 @@ impl Render for AppView {
                     .p_4()
                     .child(self.target_bar())
                     .child(
-                        div()
-                            .id("workspace-scroll")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_4()
-                                    .pb_2()
-                                    .child(content)
-                                    .child(self.history(cx)),
-                            ),
+                        div().flex_1().min_h_0().child(
+                            v_resizable("workspace")
+                                .child(
+                                    resizable_panel().child(
+                                        div()
+                                            .id("workspace-scroll")
+                                            .size_full()
+                                            .overflow_y_scroll()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_4()
+                                                    .pb_2()
+                                                    .child(content)
+                                                    .child(self.history(cx)),
+                                            ),
+                                    ),
+                                )
+                                .child(
+                                    resizable_panel()
+                                        .size(px(280.))
+                                        .size_range(px(150.)..px(2000.))
+                                        .child(
+                                            div().size_full().pt_2().child(self.output(window, cx)),
+                                        ),
+                                ),
+                        ),
                     )
-                    .child(self.output(window, cx))
-                    .child(
-                        row()
-                            .gap_2()
-                            .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(
-                                if self.model.busy { rgb(WARN) } else { rgb(LINE) },
-                            ))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(MUTED))
-                                    .child(self.model.status.clone()),
-                            ),
-                    ),
+                    .child(self.status_bar()),
             )
     }
 }

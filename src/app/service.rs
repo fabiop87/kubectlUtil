@@ -13,7 +13,8 @@ impl KubectlUtilApp {
             return;
         };
         if self.context.trimmed().is_empty() || self.service.trimmed().is_empty() {
-            self.status = "Selecione contexto, namespace e Service.".into();
+            self.status =
+                super::status::Status::warning("Selecione contexto, namespace e Service.");
             return;
         }
         self.service_target = self.service.trimmed().to_string();
@@ -35,7 +36,8 @@ impl KubectlUtilApp {
             || self.namespace.trimmed().is_empty()
             || self.service.trimmed().is_empty()
         {
-            self.status = "Selecione contexto, namespace e Service.".into();
+            self.status =
+                super::status::Status::warning("Selecione contexto, namespace e Service.");
             return;
         }
         let key = format!(
@@ -56,7 +58,7 @@ impl KubectlUtilApp {
                     "Caminho configurado. Confira perfil e região antes de carregar os parâmetros."
                         .into();
             }
-            Err(error) => self.status = error,
+            Err(error) => self.status = super::status::Status::error(error),
         }
     }
 }

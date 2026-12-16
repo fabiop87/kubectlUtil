@@ -1,4 +1,4 @@
-use super::{KubectlUtilApp, Selectable};
+use super::{KubectlUtilApp, Selectable, status::Status};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io, path::PathBuf};
 
@@ -103,17 +103,18 @@ impl KubectlUtilApp {
             || favorite.namespace.is_empty()
             || (favorite.service.is_empty() && favorite.pod.is_empty())
         {
-            self.status =
-                "Preencha nome, contexto, namespace e pelo menos um Pod ou Service.".into();
+            self.status = Status::warning(
+                "Preencha nome, contexto, namespace e pelo menos um Pod ou Service.",
+            );
             return;
         }
         let mut entries = self.favorites.entries.clone();
         if edit && entries.remove(selected).is_none() {
-            self.status = "Selecione um favorito para editar.".into();
+            self.status = Status::warning("Selecione um favorito para editar.");
             return;
         }
         if entries.contains_key(&name) {
-            self.status = "Já existe um favorito com esse nome.".into();
+            self.status = Status::warning("Já existe um favorito com esse nome.");
             return;
         }
         entries.insert(name.clone(), favorite);
@@ -121,25 +122,25 @@ impl KubectlUtilApp {
             Ok(()) => {
                 self.favorites.selected.value = name.clone();
                 self.favorites.name = name;
-                "Favorito salvo.".into()
+                Status::success("Favorito salvo.")
             }
-            Err(e) => format!("Falha ao salvar favorito: {e}"),
+            Err(e) => Status::error(format!("Falha ao salvar favorito: {e}")),
         };
     }
 
     pub(super) fn delete_favorite(&mut self) {
         let mut entries = self.favorites.entries.clone();
         if entries.remove(&self.favorites.selected.value).is_none() {
-            self.status = "Selecione um favorito para excluir.".into();
+            self.status = Status::warning("Selecione um favorito para excluir.");
             return;
         }
         self.status = match self.favorites.persist(entries) {
             Ok(()) => {
                 self.favorites.selected.value.clear();
                 self.favorites.name.clear();
-                "Favorito excluído.".into()
+                Status::success("Favorito excluído.")
             }
-            Err(e) => format!("Falha ao excluir favorito: {e}"),
+            Err(e) => Status::error(format!("Falha ao excluir favorito: {e}")),
         };
     }
 }

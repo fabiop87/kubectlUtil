@@ -64,7 +64,7 @@ impl AppView {
                     .child(self.button("kubeconfig", "Atualizar kubeconfig", cx, |m| {
                         let cluster = m.cluster.trim().to_string();
                         if cluster.is_empty() {
-                            m.status = "Informe o nome do cluster EKS.".into();
+                            m.status = Status::warning("Informe o nome do cluster EKS.");
                         } else {
                             let args =
                                 m.aws_args(&["eks", "update-kubeconfig", "--name", &cluster], true);
@@ -90,7 +90,7 @@ impl AppView {
                                     "aws sso login --profile {}",
                                     this.model.profile.trimmed()
                                 )));
-                                this.model.status = "Comando SSO copiado.".into();
+                                this.model.status = Status::success("Comando SSO copiado.");
                                 cx.notify();
                             })),
                     ),
