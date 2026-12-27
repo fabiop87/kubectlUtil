@@ -9,9 +9,15 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 
+[profile.dev]
+debug = "line-tables-only"  # Mantém arquivo/linha nos backtraces, com build e link mais rápidos
+
+[profile.dev.package."*"]
+debug = false               # Sem informações de debug nas dependências
+
 [profile.release]
-opt-level = "z"     # Otimiza focando no menor tamanho possível (ou "s")
-lto = true          # Link Time Optimization: remove código não utilizado entre dependências
-codegen-units = 1   # Permite otimização global no binário final
+opt-level = "s"     # Binário pequeno, com menos perda de desempenho que "z"
+lto = "thin"        # LTO paralelo: bem mais rápido que o LTO completo
+codegen-units = 16  # Compila cada crate em paralelo
 strip = true        # Remove símbolos de debug (maior impacto imediato no .exe)
 panic = "abort"     # Remove a infraestrutura de stack unwinding
